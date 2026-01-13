@@ -1,0 +1,10 @@
+{
+    "name":"book-reader",
+    "short_name":"book-reader",
+    "start_url":"/",
+    "icons": [],
+    "background_color":"#2EC6FE",
+    "display":"standalone",
+    "scope":"/",
+    "theme_color":"#8936FF"
+}
