@@ -2,6 +2,7 @@
 	import { onMount, onDestroy, tick } from 'svelte';
 	import { Button } from '$lib/components/ui/button';
 	import { Progress } from '$lib/components/ui/progress';
+	import * as Select from '$lib/components/ui/select';
 	import { ChevronLeft, ChevronRight, Settings, X } from 'lucide-svelte';
 	import type { Book } from '$entities/book/model/types';
 	import { saveProgress, bookToFile } from '$entities/book/lib/db';
@@ -20,6 +21,15 @@
 	let containerRef: HTMLDivElement | null = $state(null);
 	let saveProgressTimeout: ReturnType<typeof setTimeout> | null = $state(null);
 	let isSaving = $state(false);
+	let chapters = $state<Array<{ id: string; label: string; href: string }>>([]);
+	let currentChapter = $state<string[]>([]);
+	
+	// Отслеживаем изменения currentChapter для перехода к главе
+	$effect(() => {
+		if (currentChapter.length > 0 && currentChapter[0]) {
+			goToChapter(currentChapter[0]);
+		}
+	});
 
 	onMount(async () => {
 		try {
@@ -72,6 +82,9 @@
 					console.log('Locations загружены:', bookInstance.locations.length);
 				}
 
+				// Загружаем список глав
+				await loadChapters();
+
 				// Восстанавливаем позицию или показываем первую страницу
 				if (book.progress > 0 && bookInstance.locations.length > 0) {
 					const targetLocation = Math.floor((book.progress / 100) * bookInstance.locations.length);
@@ -119,14 +132,67 @@
 		}
 	});
 
+	async function loadChapters() {
+		if (!bookInstance) return;
+		
+		try {
+			const navigation = bookInstance.navigation;
+			if (navigation && navigation.toc) {
+				const tocItems: Array<{ id: string; label: string; href: string }> = [];
+				
+				function processToc(items: any[]) {
+					for (const item of items) {
+						if (item.href) {
+							tocItems.push({
+								id: item.id || tocItems.length.toString(),
+								label: item.label || `Глава ${tocItems.length + 1}`,
+								href: item.href
+							});
+						}
+						if (item.subitems && item.subitems.length > 0) {
+							processToc(item.subitems);
+						}
+					}
+				}
+				
+				processToc(navigation.toc);
+				chapters = tocItems;
+				console.log('Главы загружены:', chapters.length);
+			}
+		} catch (error) {
+			console.error('Ошибка загрузки глав:', error);
+		}
+	}
+
 	function updateProgress(location: any) {
-		if (bookInstance?.locations?.length) {
-			const totalLocations = bookInstance.locations.length;
-			const currentLocationIndex = location.start?.index || 0;
-			progress = Math.round((currentLocationIndex / totalLocations) * 100);
-			
-			// Автосохранение прогресса
-			saveProgressDebounced();
+		if (!bookInstance || !location) return;
+		
+		// Используем cfi для более точного расчета прогресса
+		if (location.start && location.start.cfi) {
+			try {
+				const cfi = location.start.cfi;
+				const percentage = bookInstance.locations.percentageFromCfi(cfi);
+				if (percentage !== null && !isNaN(percentage)) {
+					progress = Math.round(percentage * 100);
+				} else if (bookInstance.locations.length > 0) {
+					// Fallback на индекс
+					const currentIndex = location.start.index || 0;
+					progress = Math.round((currentIndex / bookInstance.locations.length) * 100);
+				}
+				
+				// Обновляем текущую главу
+				if (location.start.href) {
+					const chapter = chapters.find(ch => ch.href === location.start.href);
+					if (chapter && currentChapter[0] !== chapter.id) {
+						currentChapter = [chapter.id];
+					}
+				}
+				
+				// Автосохранение прогресса
+				saveProgressDebounced();
+			} catch (error) {
+				console.error('Ошибка обновления прогресса:', error);
+			}
 		}
 	}
 
@@ -161,6 +227,22 @@
 	async function goPrev() {
 		if (rendition) {
 			await rendition.prev();
+		}
+	}
+
+	async function goToChapter(chapterId: string) {
+		if (!rendition || !bookInstance) return;
+		
+		const chapter = chapters.find(ch => ch.id === chapterId);
+		if (chapter) {
+			try {
+				await rendition.display(chapter.href);
+				if (currentChapter[0] !== chapterId) {
+					currentChapter = [chapterId];
+				}
+			} catch (error) {
+				console.error('Ошибка перехода к главе:', error);
+			}
 		}
 	}
 
@@ -237,6 +319,22 @@
 				/>
 			{/if}
 		</div>
+		{#if chapters.length > 0}
+			<div class="mt-2">
+				<Select.Root bind:value={currentChapter} type="multiple">
+					<Select.Trigger class="w-full h-8 text-xs">
+						{chapters.find(ch => ch.id === currentChapter[0])?.label || 'Выберите главу'}
+					</Select.Trigger>
+					<Select.Content>
+						{#each chapters as chapter}
+							<Select.Item value={[chapter.id]}>
+								{chapter.label}
+							</Select.Item>
+						{/each}
+					</Select.Content>
+				</Select.Root>
+			</div>
+		{/if}
 	</div>
 
 	<!-- Settings Panel -->
@@ -297,30 +395,32 @@
 			style="min-height: 100%; {isLoading ? 'display: none;' : ''}"
 		></div>
 
-		<!-- Navigation Buttons -->
-		{#if !isLoading}
-			<div class="absolute inset-y-0 left-0 flex items-center p-2">
-				<Button
-					variant="secondary"
-					size="icon"
-					class="rounded-full shadow-lg backdrop-blur bg-background/80"
-					onclick={goPrev}
-				>
-					<ChevronLeft class="w-6 h-6" />
-				</Button>
-			</div>
-			<div class="absolute inset-y-0 right-0 flex items-center p-2">
-				<Button
-					variant="secondary"
-					size="icon"
-					class="rounded-full shadow-lg backdrop-blur bg-background/80"
-					onclick={goNext}
-				>
-					<ChevronRight class="w-6 h-6" />
-				</Button>
-			</div>
-		{/if}
 	</div>
+
+	<!-- Navigation Buttons (внизу) -->
+	{#if !isLoading}
+		<div class="absolute bottom-0 left-0 right-0 flex items-center justify-center gap-4 p-4 bg-background/95 backdrop-blur supports-[backdrop-filter]:bg-background/60 border-t z-10">
+			<Button
+				variant="secondary"
+				size="icon"
+				class="rounded-full shadow-lg"
+				onclick={goPrev}
+			>
+				<ChevronLeft class="w-5 h-5" />
+			</Button>
+			<span class="text-xs text-muted-foreground min-w-[4rem] text-center">
+				{progress}%
+			</span>
+			<Button
+				variant="secondary"
+				size="icon"
+				class="rounded-full shadow-lg"
+				onclick={goNext}
+			>
+				<ChevronRight class="w-5 h-5" />
+			</Button>
+		</div>
+	{/if}
 </div>
 
 <style>
